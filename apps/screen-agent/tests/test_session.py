@@ -151,6 +151,15 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await self.tool_call("otclient_step", {"direction": "left"})
             move.assert_called_once_with("left", 1234, self.session.stop_native)
 
+    async def test_chrome_uses_selected_window_and_reports_unverified_redirect(self):
+        self.session.windows_pi = True
+        self.session.shared_target = "420"
+        result = {"submitted": True, "address_verified": False}
+        with patch("chrome_windows.open_chrome_url", return_value=result) as opened:
+            sent = await self.tool_call("open_chrome_url", {"url": "example.com"})
+            self.assertEqual(json.loads(sent[0]["item"]["output"]), result)
+            opened.assert_awaited_once_with("example.com", 420)
+
     async def test_tool_call_saves_note_then_continues(self):
         sent = await self.tool_call("save_note", {"text": "Spinner flashed twice."})
         notes = (self.session.folder / "notes.md").read_text(encoding="utf-8")

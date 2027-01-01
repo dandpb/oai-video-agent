@@ -54,6 +54,7 @@ def describe(control, key):
         id=key,
         role=info.control_type,
         automationId=info.automation_id,
+        className=info.class_name,
         label="" if password else info.name,
         password=password,
         focused=bool(info.element.CurrentHasKeyboardFocus),
@@ -212,6 +213,47 @@ def hotkey(chord, hwnd):
             win32api.keybd_event(key, scan, flags | win32con.KEYEVENTF_KEYUP, 0)
 
 
+def typing_target(data, current, into):
+    focused = [e for e in current if e.get("focused")]
+    # Chrome also marks the page and embedded documents as focused.
+    if (
+        data["app"].lower() == "chrome.exe"
+        and len(focused) > 1
+        and not any(e["password"] for e in focused)
+    ):
+        candidates = [
+            e
+            for e in focused
+            if (e["role"], e["automationId"]) != ("Document", "RootWebArea")
+        ]
+        if (
+            len(candidates) == 1
+            and candidates[0].get("className") == "OmniboxViewViews"
+            and candidates[0]["role"] == "Edit"
+        ):
+            focused = candidates
+    if (
+        len(focused) != 1
+        or focused[0]["password"]
+        or focused[0]["role"] not in ("Edit", "Document")
+    ):
+        raise ValueError("Focus a non-password edit control first.")
+    field = focused[0]
+    if into and field["id"] != into:
+        raise ValueError("The selected edit control does not have focus.")
+    old = next((e for e in data["elements"] if e["id"] == field["id"]), None)
+    if (
+        not old
+        or old.get("password")
+        or any(
+            old.get(k) != field.get(k)
+            for k in ("automationId", "role", "rect", "focused", "className")
+        )
+    ):
+        raise ValueError("Focus changed. Inspect the field again.")
+    return field
+
+
 def dispatch(a):
     cmd = a.command
     if cmd == "ocr" and a.image:
@@ -276,21 +318,15 @@ def dispatch(a):
     hwnd = data["hwnd"]
     foreground(hwnd)
     if cmd == "type":
-        focused = [e for e in controls(hwnd) if e["focused"]]
+        field = typing_target(data, controls(hwnd), a.into)
         if (
-            len(focused) != 1
-            or focused[0]["password"]
-            or focused[0]["role"] not in ("Edit", "Document")
+            data["app"].lower() == "chrome.exe"
+            and field.get("className") == "OmniboxViewViews"
         ):
-            raise ValueError("Focus a non-password edit control first.")
-        field = focused[0]
-        if a.into and field["id"] != a.into:
-            raise ValueError("The selected edit control does not have focus.")
-        old = next((e for e in data["elements"] if e["id"] == field["id"]), None)
-        if not old or any(
-            old[k] != field[k] for k in ("automationId", "role", "rect", "focused")
-        ):
-            raise ValueError("Focus changed. Inspect the field again.")
+            from chrome_windows import set_address
+
+            set_address(hwnd, a.value, field["automationId"])
+            return {"ok": True, "address_entered": True}
         from pywinauto.keyboard import KeyAction
 
         raw = a.value.encode("utf-16-le")

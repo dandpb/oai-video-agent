@@ -195,3 +195,42 @@ class WindowsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Session ended"):
                 open_live_dashboard(stop)
             browser.assert_not_called()
+
+    def test_chrome_omnibox_wins_over_stale_document_focus_only(self):
+        from steer_windows import typing_target
+
+        address = {
+            "id": "E17",
+            "role": "Edit",
+            "automationId": "view_1012",
+            "focused": True,
+            "password": False,
+            "rect": [1, 2, 3, 4],
+            "className": "OmniboxViewViews",
+        }
+        document = {
+            **address,
+            "id": "E64",
+            "role": "Document",
+            "automationId": "RootWebArea",
+            "className": "",
+        }
+        elements = [address, document, {**document, "id": "E65"}]
+        snap = {"elements": elements, "app": "chrome.exe"}
+        self.assertEqual(typing_target(snap, elements, "E17"), address)
+        self.assertEqual(typing_target(snap, elements, None), address)
+        for field in (
+            dict(address, password=True),
+            dict(address, focused=False),
+            dict(address, rect=[]),
+            dict(address, className="Textfield"),
+        ):
+            with self.assertRaises(ValueError):
+                typing_target(snap, [field, document], "E17")
+        for other in (dict(address, id="E18"), dict(document, password=True)):
+            with self.assertRaises(ValueError):
+                typing_target(snap, [address, other], "E17")
+        with self.assertRaises(ValueError):
+            typing_target(snap, elements, "E64")
+        with self.assertRaises(ValueError):
+            typing_target(dict(snap, app="other.exe"), elements, None)

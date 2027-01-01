@@ -373,7 +373,11 @@ class Live:
             args = json.loads(item["arguments"] or "{}")
             if name == "save_note":
                 result = self.save_note(**args)
-            elif self.windows_pi and name in ("otclient_step", "open_live_dashboard"):
+            elif self.windows_pi and name in (
+                "otclient_step",
+                "open_live_dashboard",
+                "open_chrome_url",
+            ):
                 from windows_actions import open_live_dashboard, otclient_step
 
                 async with self.native_lock:
@@ -382,17 +386,22 @@ class Live:
                     if call_id in self.native_calls:
                         raise ValueError("Duplicate native call skipped.")
                     self.native_calls.add(call_id)
-                    if name == "otclient_step":
-                        hwnd = None
-                        if self.shared_target not in (None, "display"):
-                            hwnd = int(self.shared_target)
-                        result = await asyncio.to_thread(
-                            otclient_step, args["direction"], hwnd, self.stop_native
-                        )
-                    else:
+                    if name == "open_live_dashboard":
                         result = await asyncio.to_thread(
                             open_live_dashboard, self.stop_native
                         )
+                    else:
+                        hwnd = None
+                        if self.shared_target not in (None, "display"):
+                            hwnd = int(self.shared_target)
+                        if name == "open_chrome_url":
+                            from chrome_windows import open_chrome_url
+
+                            result = await open_chrome_url(args["url"], hwnd)
+                        else:
+                            result = await asyncio.to_thread(
+                                otclient_step, args["direction"], hwnd, self.stop_native
+                            )
             elif name in self.agent_tools:
                 result = await self.agents.call(name, args)
             else:

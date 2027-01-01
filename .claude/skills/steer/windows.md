@@ -4,6 +4,8 @@ From the repository root run `just agent steer` followed by the command below. F
 
 Pi uses Git Bash on Windows. Use the project virtual environment and forward slashes. Avoid cmd.exe syntax such as `cd /d`. The activation syntax is `apps activate HWND`. To inspect focus, use `focus --app HWND`.
 
+For a requested Chrome address, prefer the live `open_chrome_url` tool when available. In Steer, use a fresh snapshot after `hotkey ctrl+t` for a new tab or `hotkey ctrl+l` for the current address bar. Chrome can report several focused documents alongside the focused `OmniboxViewViews` edit. Use `type "URL" --into EID --snapshot ID` with that edit's ID. Wait for `address_entered=true`. This only fills the bar. For an explicit navigation request, inspect again, press Enter with a fresh snapshot and verify the resulting page. Stop on mismatch or loss of focus. Do not use the clipboard as a fallback.
+
 For a single requested OTClient step use `hotkey right --snapshot ID` or the requested arrow with a fresh focused game snapshot. Report movement only when `movement_confirmed` is true. If unconfirmed, stop and report that result. Never repeat a step without a new request.
 
 1. Run `doctor`, `screens` and `apps`. Select the requested numeric HWND, especially when apps share a process name. Use `apps activate HWND` and verify focus. If activation is denied, ask the user to focus the window.

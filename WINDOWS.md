@@ -53,6 +53,16 @@ Start `just agent live display 5 pi` and speak in Portuguese or English. On spea
 2. If the first step succeeded, ask for a step back to the left. In `events.jsonl`, verify opposite `map_shift_px` values and `movement_confirmed=true` for both steps. Do not move manually during the comparison.
 3. Say “Abra o dashboard desta aplicação”. The `open_live_dashboard` tool checks the local dashboard HTML and starts the server if needed. It opens the verified address in the default browser. The dashboard runs separately after the voice session ends. Its startup log is in `apps/screen-agent/.data/dashboard-launch.log`.
 
+## Open a Chrome address by voice
+
+Use Windows Pi mode and share the display or the Chrome window. On a shared display, bring the desired Chrome window to the front if several are open. Say “Abra uma nova guia no Chrome com o endereço example ponto com”. The agent uses `open_chrome_url`, opens a new tab, fills the native address bar and reads the value back before pressing Enter. It leaves the clipboard alone.
+
+- Use HTTP or HTTPS addresses. Bare domains default to HTTPS. For local servers, include the protocol and port. For example, with a local test server on port 8088, say “Abra HTTP dois pontos barra barra localhost dois pontos oito zero oito oito barra teste”. Spell unusual paths letter by letter if needed. Check the transcription, since voice recognition may drop a letter.
+- For a local diagram, supply the exact existing Windows HTML file path or local file URL. The direct tool rejects network file paths, credentials in the authority, scripts and other protocols. Avoid secret links because the session logs include the transcript and tool arguments.
+- Compare the `open_chrome_url` arguments and `address_verified` in `events.jsonl`. A match means Chrome reported the requested document URL. Page content, login state and availability need separate checks. Redirects can leave the exact address unconfirmed. A lost focus check or mismatch before submission stops the action. The Chrome helper has an 18-second timeout.
+
+To reproduce the original typing failure, use a fresh Chrome tab with the address bar focused. A Steer snapshot may show the edit control and multiple page documents focused together. Follow the [Windows Steer guide](.claude/skills/steer/windows.md) to type and verify the field. `just check` covers the duplicate focus report, wrong target, URL mismatch and cancellation without navigating the browser.
+
 ## Implementation and limits
 
 The Windows helper uses Graphics Capture for a selected HWND and Pillow for the primary display. It checks the interactive desktop, window and process identity. A minimized or unavailable window stops sharing. Protected surfaces can appear blank. Microphone and speaker must accept 48 kHz mono PCM. Video fits within 1280 × 720. See [the desktop command guide](.claude/skills/steer/windows.md) for UI Automation, input, snapshots and Windows OCR. Install an OCR language pack if necessary. UI Automation support varies by app. Secure desktops and elevated prompts are outside the supported scope.
