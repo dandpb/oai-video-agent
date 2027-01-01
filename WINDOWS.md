@@ -1,6 +1,6 @@
 # GPT-Live on Windows
 
-Use an unlocked Windows 11 x64 desktop with PowerShell, Git for Windows in its default location, uv, just, Node.js and the [Pi coding agent](https://github.com/earendil-works/pi). Sign Pi in to a provider before delegating work. Allow desktop apps to use the microphone and use headphones.
+Use an unlocked Windows 11 x64 desktop with PowerShell, Git for Windows in its default location, uv, just, Node.js and the [Pi coding agent](https://github.com/earendil-works/pi). The default Pi profile uses the same OpenAI API key as GPT-Live. Sign Pi in separately if you choose a different provider. Allow desktop apps to use the microphone and use headphones.
 
 ## Install and check
 
@@ -43,6 +43,16 @@ The second command shares the primary monitor and microphone with OpenAI for up 
 
 Live, watch, talk, demo and explain are paid. Windows defaults to private Pi processes. Herdr uses Windows named pipes and persistent panes. Define the optional ipi function in the pane's PowerShell profile before using live-ipi. The reset command closes the voice workspace and removes scratch folders. Save work first.
 
+## Test voice commands
+
+Windows Pi sessions keep GPT-Live 1.2 for speech and screen sharing. GPT-6 Luna interprets delegated requests and runs private Pi tasks. The local Pi model registry lives in the ignored `apps/screen-agent/.data/pi-luna` folder. Set `LIVE_BACKEND_MODEL` or `PI_AGENT_MODEL` to override each choice independently. The Pi setting includes the provider, for example `openai/gpt-6-luna`.
+
+Start `just agent live display 5 pi` and speak in Portuguese or English. On speakers the microphone pauses while the agent speaks and for about 300 ms plus output latency afterwards. Let the response finish before speaking. With headphones, set `LIVE_ECHO_GUARD=0` to allow interruptions. The console warns 15 seconds before timeout. The session stops private agents at the deadline and logs late calls as `tool_skipped`.
+
+1. Focus `otclient.exe`, choose clear ground, close menus and release the keyboard. Say “No OTClient, ande um passo para a direita”. The backend should call `otclient_step` directly. The tool sends one extended arrow and checks for a consistent shift in at least three of six map regions. A blocked path, lost focus, repetitive scenery or a stationary camera can yield an unconfirmed result. It measures visible movement, without reading game memory or server coordinates.
+2. If the first step succeeded, ask for a step back to the left. In `events.jsonl`, verify opposite `map_shift_px` values and `movement_confirmed=true` for both steps. Do not move manually during the comparison.
+3. Say “Abra o dashboard desta aplicação”. The `open_live_dashboard` tool checks the local dashboard HTML and starts the server if needed. It opens the verified address in the default browser. The dashboard runs separately after the voice session ends. Its startup log is in `apps/screen-agent/.data/dashboard-launch.log`.
+
 ## Implementation and limits
 
 The Windows helper uses Graphics Capture for a selected HWND and Pillow for the primary display. It checks the interactive desktop, window and process identity. A minimized or unavailable window stops sharing. Protected surfaces can appear blank. Microphone and speaker must accept 48 kHz mono PCM. Video fits within 1280 × 720. See [the desktop command guide](.claude/skills/steer/windows.md) for UI Automation, input, snapshots and Windows OCR. Install an OCR language pack if necessary. UI Automation support varies by app. Secure desktops and elevated prompts are outside the supported scope.
@@ -51,4 +61,4 @@ The optional Mini recipes still target a separate Mac. They use Bash, rsync and 
 
 ## Validation scope
 
-Local checks included a 3840 × 2160 display, changing single-window video, Pi RPC state, Pi startup in a separate herdr session and two sequential terminal commands. A Calculator exercise with stand-in model answers produced 95 for 37 + 58, verified in the video by OCR. The WebRTC test negotiates H.264 and audio with an in-process peer, exercising session events and WAV recording. Live provider responses, paid speech files, custom user shell launchers, remote Mac deployment and macOS hardware were outside these checks.
+Local checks included a 3840 × 2160 display, changing single-window video, Pi RPC state, Pi startup in a separate herdr session and two sequential terminal commands. A Calculator exercise with stand-in model answers produced 95 for 37 + 58, verified in the video by OCR. The WebRTC test negotiates H.264 and audio with an in-process peer, exercising session events and WAV recording. A separate live Windows test with synthetic Portuguese speech and a real OTClient window verified a right step and a left step, each with a 154-pixel map shift. Headset acoustics, paid speech files, custom shell launchers, remote Mac deployment and macOS hardware remain outside these checks.

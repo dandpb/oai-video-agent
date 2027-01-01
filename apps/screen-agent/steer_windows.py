@@ -200,11 +200,16 @@ def hotkey(chord, hwnd):
     try:
         for key in keys:
             foreground(hwnd)
-            win32api.keybd_event(key, 0, 0, 0)
-            pressed.append(key)
+            # Without E0, OTClient interprets VK_LEFT etc. as numpad keys.
+            scan = win32api.MapVirtualKey(key, 0)
+            flags = win32con.KEYEVENTF_EXTENDEDKEY if 37 <= key <= 40 else 0
+            win32api.keybd_event(key, scan, flags, 0)
+            pressed.append((key, scan, flags))
+        if len(keys) == 1 and 37 <= keys[0] <= 40:
+            time.sleep(0.065)
     finally:
-        for key in reversed(pressed):
-            win32api.keybd_event(key, 0, win32con.KEYEVENTF_KEYUP, 0)
+        for key, scan, flags in reversed(pressed):
+            win32api.keybd_event(key, scan, flags | win32con.KEYEVENTF_KEYUP, 0)
 
 
 def dispatch(a):
@@ -293,6 +298,15 @@ def dispatch(a):
             foreground(hwnd)
             KeyAction(chr(int.from_bytes(raw[offset : offset + 2], "little"))).run()
     elif cmd == "hotkey":
+        if data["app"].lower() == "otclient.exe" and a.value in (
+            "left",
+            "right",
+            "up",
+            "down",
+        ):
+            from windows_actions import otclient_step
+
+            return otclient_step(a.value, hwnd)
         hotkey(a.value, hwnd)
     else:
         from pywinauto import mouse

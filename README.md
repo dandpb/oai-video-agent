@@ -158,7 +158,7 @@ GPT-Live has no custom tools of its own. Ask it to list its tools and it names o
 
 | Mode | Who receives `delegate` | Where tools go |
 |---|---|---|
-| **Responses (used here)** | An OpenAI backend model, `gpt-6.3-astra` at low reasoning. | `delegation.responses.tools`. This app runs them. |
+| **Responses (used here)** | Windows Pi sessions default to `gpt-6-luna`. Other sessions use `gpt-6.3-astra`. Both use low reasoning. | `delegation.responses.tools`. This app runs them. |
 | Client | Your own code. | Anything you run, such as pi, a local model or a software factory. |
 
 ### Example tool

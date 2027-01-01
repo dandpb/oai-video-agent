@@ -295,7 +295,16 @@ async def watch(target, voice=False, minutes=5, mode="herdr", standby=0, fps=FPS
         async with asyncio.timeout(minutes * 60) as timer:
             info = {"target": target, "voice": voice, "minutes": minutes}
             call = Live(feed.grab, speaker, mode, info, standby, fps)
-            await call.run(questions)
+            # Keep the hard deadline, but make pending work visible before shutdown.
+            warning = asyncio.get_running_loop().call_later(
+                minutes * 60 - 15,
+                call.console.tell,
+                "15 seconds left. Unfinished private agents will stop at the time limit.",
+            )
+            try:
+                await call.run(questions)
+            finally:
+                warning.cancel()
     except TimeoutError:
         if timer is None or not timer.expired():
             raise

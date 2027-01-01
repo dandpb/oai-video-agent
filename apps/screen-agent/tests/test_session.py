@@ -124,6 +124,33 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*self.session.calls)
         return [json.loads(c.args[0]) for c in self.session.events.send.call_args_list]
 
+    async def test_late_call_does_not_steer_a_removed_agent(self):
+        self.session.closing = True
+        self.session.agents.call = AsyncMock()
+        self.assertEqual(
+            await self.tool_call(
+                "steer_agent", {"agent": "bia", "message": "open dashboard"}
+            ),
+            [],
+        )
+        self.session.agents.call.assert_not_awaited()
+        self.assertIn(
+            '"tool_skipped"', (self.session.folder / "events.jsonl").read_text()
+        )
+
+    async def test_native_action_is_bounded_and_not_replayed(self):
+        self.session.windows_pi = True
+        self.session.shared_target = "1234"
+        with patch(
+            "windows_actions.otclient_step", return_value={"movement_confirmed": False}
+        ) as move:
+            sent = await self.tool_call("otclient_step", {"direction": "left"})
+            self.assertFalse(
+                json.loads(sent[0]["item"]["output"])["movement_confirmed"]
+            )
+            await self.tool_call("otclient_step", {"direction": "left"})
+            move.assert_called_once_with("left", 1234, self.session.stop_native)
+
     async def test_tool_call_saves_note_then_continues(self):
         sent = await self.tool_call("save_note", {"text": "Spinner flashed twice."})
         notes = (self.session.folder / "notes.md").read_text(encoding="utf-8")

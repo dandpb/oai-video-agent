@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 import wave
 from pathlib import Path
@@ -92,7 +93,7 @@ SPEAKERS = {
 }
 
 
-def session_config(mode="herdr", standby=0):
+def session_config(mode="herdr", standby=0, *, windows=False):
     """The session request. The agent mode picks the backend's prompt and tools.
 
     With standby set, GPT-Live waits for speech before it starts, and goes back to
@@ -105,7 +106,7 @@ def session_config(mode="herdr", standby=0):
         if standby
         else {}
     )
-    return wake | {
+    config = wake | {
         "model": "gpt-live-1.2",
         "instructions": prompt("system-prompt"),
         "delegation": {
@@ -122,11 +123,32 @@ def session_config(mode="herdr", standby=0):
         },
     }
 
+    if windows and mode == "pi":
+        from windows_actions import INSTRUCTIONS, TOOLS
+
+        backend = config["delegation"]["responses"]
+        backend["model"] = os.getenv("LIVE_BACKEND_MODEL") or "gpt-6-luna"
+        backend["tools"].extend(TOOLS)
+        backend["instructions"] += INSTRUCTIONS
+        config["instructions"] = config["instructions"].replace(
+            "Answer in English.",
+            "Respond in the speaker's language, defaulting to Brazilian Portuguese.",
+        )
+        config["instructions"] += (
+            " Confirm game movement only with a verified map displacement. Never repeat a failed step without a new request. Require confirmation for irreversible actions, purchases, sending, deletion or permission changes."
+        )
+    return config
+
 
 class Live:
     def __init__(self, grab, speaker=None, mode="herdr", info=None, standby=0, fps=FPS):
         self.mode = mode.removesuffix("_mode")
-        self.config = session_config(self.mode, standby)
+        self.windows_pi = os.name == "nt" and self.mode == "pi"
+        self.native_lock = asyncio.Lock()
+        self.stop_native = threading.Event()
+        self.native_calls = set()
+        self.shared_target = (info or {}).get("target")
+        self.config = session_config(self.mode, standby, windows=self.windows_pi)
         self.standby, self.fps = standby, fps
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.events = self.pc.createDataChannel("oai-events")
@@ -172,8 +194,14 @@ class Live:
         # First line of events.jsonl: what this session is, for the dashboard.
         backend = self.config["delegation"]["responses"]
         returns = {"save_note": NOTE_RETURNS} | agents.RETURNS
+        if self.windows_pi:
+            from windows_actions import RETURNS
+
+            returns.update(RETURNS)
+        self.echo_guard = os.name == "nt" and os.getenv("LIVE_ECHO_GUARD", "1") != "0"
         self.note(
             "config",
+            echo_guard=bool(self.echo_guard and speaker is not None),
             wall=time.time(),
             live_model=self.config["model"],
             backend_model=backend["model"],
@@ -237,6 +265,7 @@ class Live:
             self.ready.set()
         elif kind == "session.closed":
             self.log(kind, usage=event.get("usage"))
+            self.stop_native.set()
             self.closed.set()
             if not self.closing:
                 self.fail(RuntimeError("The server ended the session"))
@@ -281,6 +310,11 @@ class Live:
                 wrote = self.wrote.setdefault(source, {"text": [], "calls": []})
                 call = {k: inner["item"].get(k) for k in ("name", "arguments")}
                 wrote["calls"].append(call)
+                if self.closing or self.closed.is_set():
+                    self.note(
+                        "tool_skipped", name=call["name"], reason="session ending"
+                    )
+                    return
                 # Agent tools wait on herdr or a pi process, so run the call as a task.
                 task = asyncio.create_task(self.call(inner["item"]))
                 self.calls.add(task)
@@ -330,12 +364,35 @@ class Live:
         # tell the backend to continue. To add a tool, register it in
         # delegation.responses.tools in SESSION and dispatch it below.
         name, call_id = item["name"], item["call_id"]
+        if self.closing or self.closed.is_set():
+            self.note("tool_skipped", name=name, reason="session ending")
+            return
         began = time.monotonic()
         self.log("tool_call", call_id=call_id, name=name, arguments=item["arguments"])
         try:
             args = json.loads(item["arguments"] or "{}")
             if name == "save_note":
                 result = self.save_note(**args)
+            elif self.windows_pi and name in ("otclient_step", "open_live_dashboard"):
+                from windows_actions import open_live_dashboard, otclient_step
+
+                async with self.native_lock:
+                    if self.closing or self.closed.is_set():
+                        return
+                    if call_id in self.native_calls:
+                        raise ValueError("Duplicate native call skipped.")
+                    self.native_calls.add(call_id)
+                    if name == "otclient_step":
+                        hwnd = None
+                        if self.shared_target not in (None, "display"):
+                            hwnd = int(self.shared_target)
+                        result = await asyncio.to_thread(
+                            otclient_step, args["direction"], hwnd, self.stop_native
+                        )
+                    else:
+                        result = await asyncio.to_thread(
+                            open_live_dashboard, self.stop_native
+                        )
             elif name in self.agent_tools:
                 result = await self.agents.call(name, args)
             else:
@@ -382,6 +439,10 @@ class Live:
                     self.wav.writeframesraw(pcm)
                     self.samples += frame.samples
                     if self.speaker:
+                        if self.echo_guard:
+                            self.voice.playback(
+                                pcm, getattr(self.speaker, "latency", 0)
+                            )
                         await asyncio.to_thread(self.speaker.write, pcm)
         except MediaStreamError:
             if not self.closed.is_set():
@@ -468,6 +529,7 @@ class Live:
                 self.note("error", message=f"{type(exc).__name__}: {exc}")
                 raise
         finally:
+            self.stop_native.set()
             self.closing = True
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -488,5 +550,10 @@ class Live:
                     self.audio_task.cancel()
                     await asyncio.gather(self.audio_task, return_exceptions=True)
                 self.wav.close()
-                self.log("stopped", frames=self.screen.count, samples=self.samples)
+                self.log(
+                    "stopped",
+                    frames=self.screen.count,
+                    samples=self.samples,
+                    echo_blocks=self.voice.echo_blocks,
+                )
                 self.console.close()

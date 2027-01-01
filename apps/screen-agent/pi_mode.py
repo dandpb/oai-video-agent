@@ -72,7 +72,32 @@ def pi_command(name, sessions):
         "--skill",
         str(STEER_SKILL),
     ]
-    if model := os.environ.get("PI_AGENT_MODEL"):
+    model = os.environ.get("PI_AGENT_MODEL")
+    if os.name == "nt" and not model:
+        model = "openai/gpt-6-luna"
+    if model == "openai/gpt-6-luna":
+        # Pi releases may predate Luna. Keep its registry local to this project.
+        profile = Path(__file__).resolve().parent / ".data" / "pi-luna"
+        profile.mkdir(parents=True, exist_ok=True)
+        registry = {
+            "providers": {
+                "openai": {
+                    "api": "openai-responses",
+                    "models": [
+                        {
+                            "id": "gpt-6-luna",
+                            "reasoning": True,
+                            "input": ["text", "image"],
+                        }
+                    ],
+                }
+            }
+        }
+        path = profile / "models.json"
+        if not path.exists():
+            path.write_text(json.dumps(registry), encoding="utf-8")
+        command += ["--agent-dir", str(profile)]
+    if model:
         command += ["--model", model]
     return command
 
@@ -82,7 +107,7 @@ _AGENT = {"type": "string", "description": "The agent's name as the tools return
 TOOLS = [
     tool(
         "create_agent",
-        "Start a pi agent to do work on this Mac, in an app or in code. It runs in "
+        "Start a pi agent to do work on this computer, in an app or in code. It runs in "
         "the background and can operate the screen. Returns right away.",
         {
             "name": {

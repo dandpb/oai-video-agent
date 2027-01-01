@@ -38,7 +38,18 @@ class Voice(AudioStreamTrack):
         self.deadline = None
         self.muted = False
 
+        self.echo_until = 0.0
+        self.echo_blocks = 0
+
+    def playback(self, pcm, latency=0):
+        # Half-duplex speaker mode. The remote track streams silence between replies.
+        if any(abs(sample) > 120 for sample in memoryview(pcm).cast("h")):
+            self.echo_until = time.monotonic() + latency + 0.30
+
     def microphone(self, data, *_):
+        if self.echo_until and time.monotonic() < self.echo_until:
+            self.echo_blocks += 1
+            return
         if not self.muted and not self.blocks.full():
             self.blocks.put_nowait(bytes(data))
 
