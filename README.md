@@ -21,6 +21,10 @@ GPT-Live hears you and sees your screen over WebRTC, but it cannot call your too
 
 ## Install
 
+### Windows 11 x64
+
+See [Windows setup and validation](WINDOWS.md) for native screen and window capture, voice, desktop control and herdr panes. Run `just install`, `just check` and `just agent doctor` in PowerShell. Windows defaults to Pi for private agents. The remaining installation steps describe macOS.
+
 ### Agentic Install
 
 ```bash

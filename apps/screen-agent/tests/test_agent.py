@@ -97,7 +97,7 @@ class ModeTests(unittest.IsolatedAsyncioTestCase):
         failing.assert_awaited_once()
         live.assert_not_called()
 
-    def test_live_and_watch_default_to_herdr_mode(self):
+    def test_session_api_preserves_herdr_default(self):
         import inspect
 
         import agent
@@ -181,7 +181,9 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
 
     def left(self):
         return sorted(
-            str(p.relative_to(self.runs)) for p in self.runs.rglob("*") if p.is_file()
+            p.relative_to(self.runs).as_posix()
+            for p in self.runs.rglob("*")
+            if p.is_file()
         )
 
     async def test_reset_frees_the_names_and_clears_scratch_work(self):
@@ -275,9 +277,28 @@ class TerminalTests(unittest.TestCase):
         """In a terminal, stdin and stdout are one open file. Reading stdin through the event
         loop made stdout non-blocking, and a long print then failed with BlockingIOError."""
         import os
-        import pty
         import subprocess
         import sys
+
+        if os.name == "nt":
+            code = """
+import asyncio, sys, agent
+async def main():
+    reader = await agent.questions_reader(None)
+    print((await reader.readline()).decode().strip(), sys.stdout.writable())
+    assert not await reader.readline()
+asyncio.run(main())
+"""
+            done = subprocess.run(
+                [sys.executable, "-c", code],
+                input=b"/help\n",
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertEqual(done.stdout.split(), [b"/help", b"True"])
+            return
+        import pty
 
         code = """
 import asyncio, os, sys

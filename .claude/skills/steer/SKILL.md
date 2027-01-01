@@ -1,9 +1,11 @@
 ---
 name: steer
-description: Operate this Mac through screenshots, Accessibility controls, mouse and keyboard events, and OCR. Use for any task that involves apps, windows or anything on screen.
+description: Operate Windows or macOS through screenshots, accessibility controls, mouse and keyboard events, and OCR. Use for any task that involves apps, windows or anything on screen.
 ---
 
 # Steer
+
+On Windows, follow [the Windows commands](windows.md) and use the project's Python interpreter. The Swift instructions below are for macOS only.
 
 Use Steer to observe and operate this Mac. It requires macOS 14+ and uses ScreenCaptureKit.
 

@@ -24,7 +24,7 @@ PROMPTS = Path(__file__).resolve().parents[2] / "prompt_engineering" / "live-age
 
 
 def prompt(name):
-    return (PROMPTS / f"{name}.md").read_text().strip()
+    return (PROMPTS / f"{name}.md").read_text(encoding="utf-8").strip()
 
 
 # Example tool. GPT-Live cannot call tools itself. It delegates to the backend
@@ -202,7 +202,7 @@ class Live:
     def note(self, event, **fields):
         """Write an event to events.jsonl without printing it."""
         record = dict(t=round(time.monotonic() - self.start, 3), event=event, **fields)
-        with (self.folder / "events.jsonl").open("a") as f:
+        with (self.folder / "events.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         return record
 
@@ -300,7 +300,7 @@ class Live:
 
     def save_note(self, text):
         stamp = round(time.monotonic() - self.start, 1)
-        with (self.folder / "notes.md").open("a") as f:
+        with (self.folder / "notes.md").open("a", encoding="utf-8") as f:
             print(f"- {stamp}s {text[:500]}", file=f)
         return {"saved": True, "file": "notes.md"}
 
@@ -424,7 +424,11 @@ class Live:
             while time.monotonic() - self.last_word < 1.8:
                 await asyncio.sleep(0.1)
             self.log("prompt", name=name, frames=self.screen.count)
-            await self.voice.speak(audio or Path(".data/prompts") / f"{name}.mp3")
+            if audio is None:
+                audio = Path(".data/prompts") / f"{name}.mp3"
+                if os.name == "nt" and not audio.is_file():
+                    audio = audio.with_suffix(".wav")
+            await self.voice.speak(audio)
             # Exclude replies to a previous turn that arrived during playback.
             start = len(self.output)
             samples = self.samples

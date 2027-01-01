@@ -1,4 +1,5 @@
 set positional-arguments
+set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-cu"]
 set working-directory := "../.."
 
 # List speech commands

@@ -1,5 +1,6 @@
 import asyncio
 import io
+import sys
 import queue
 import subprocess
 import tempfile
@@ -79,6 +80,10 @@ class Voice(AudioStreamTrack):
 
 def capture(window=None):
     """One screenshot. For a stream of frames use Feed."""
+    if sys.platform == "win32":
+        from windows_media import encode, picture
+
+        return encode(picture(window))
     selection = ["-o", f"-l{window}"] if window else ["-m"]
     with tempfile.NamedTemporaryFile(suffix=".jpg") as image:
         subprocess.run(
@@ -101,8 +106,18 @@ class Feed:
     LOST = 15  # seconds without a word before the session fails
     FINAL = 2  # helper exit code: trying again will not help
 
-    def __init__(self, window=None, command=(".data/screen",)):
-        self.command = [*command, *([str(window)] if window else [])]
+    def __init__(self, window=None, command=None):
+        args = [str(window)] if window is not None else []
+        if command is None and sys.platform == "win32":
+            from windows_media import target
+
+            command = [
+                sys.executable,
+                str(Path(__file__).with_name("windows_media.py")),
+            ]
+            if window is not None:
+                args.append(str(target(int(window))[0]))
+        self.command = [*(command or (".data/screen",)), *args]
         self.image = None
         self.error = ""
         self.restarts = -1

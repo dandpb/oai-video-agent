@@ -145,6 +145,7 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
         self.say(1.2, "gpt-live", "About", " 44 seconds in")
         self.say(1.3, "you", " doing")
         self.say(1.4, "gpt-live", ", and no agents running.")
+        self.console.end("gpt-live")  # force timers to finish out of order
         await asyncio.sleep(0.1)
         self.assertEqual(
             self.lines(),
@@ -187,10 +188,11 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_an_event_cuts_in_when_a_sentence_runs_too_long(self):
-        with patch("console.HOLD", 0.02):
+        with patch("console.HOLD", 0.02), patch("console.time") as clock:
+            clock.monotonic.return_value = 1.0
             self.say(1.0, "you", " Start an agent named Scout and")
             self.console.event({"t": 2.0, "event": "session.paused"})
-            await asyncio.sleep(0.03)
+            clock.monotonic.return_value = 1.03
             self.say(3.0, "you", " have it")
             self.say(3.1, "you", " run the tests.")
             await asyncio.sleep(0.1)
