@@ -38,7 +38,9 @@ def socket_path():
     """The herdr session to drive. Inside a herdr pane this is that session."""
     if path := os.environ.get("HERDR_SOCKET_PATH"):
         return Path(path)
-    home = Path.home() / ".config" / "herdr"
+    home = (
+        Path(os.environ["APPDATA"]) if os.name == "nt" else Path.home() / ".config"
+    ) / "herdr"
     if name := os.environ.get("HERDR_SESSION"):
         return home / "sessions" / name / "herdr.sock"
     return home / "herdr.sock"
@@ -50,6 +52,20 @@ class HerdrError(RuntimeError):
         self.code = code
 
 
+async def connect(path):
+    limit = 1 << 24
+    if os.name != "nt":
+        return await asyncio.open_unix_connection(path, limit=limit)
+    # herdr uses the full socket marker path as the Windows named pipe name.
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=limit)
+    protocol = asyncio.StreamReaderProtocol(reader)
+    transport, _ = await loop.create_pipe_connection(
+        lambda: protocol, "\\\\.\\pipe\\" + path
+    )
+    return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
+
+
 class Herdr:
     """herdr's socket API. One connection per request, so waits do not block."""
 
@@ -58,9 +74,8 @@ class Herdr:
 
     async def call(self, method, params=None, timeout=10):
         try:
-            reader, writer = await asyncio.open_unix_connection(
-                self.path, limit=1 << 24
-            )
+            async with asyncio.timeout(timeout):
+                reader, writer = await connect(self.path)
         except OSError as exc:
             raise HerdrError(
                 "not_running",
@@ -132,7 +147,7 @@ async def reset(herdr=None):
 
 # How a pi agent is started in its pane. `pi` goes through herdr's agent.start. Anything else is
 # the person's own way to start pi, such as the `ipi` shell function, and is typed into the pane.
-PI_COMMAND = os.environ.get("PI_AGENT_COMMAND", "pi")
+PI_COMMAND = os.environ.get("PI_AGENT_COMMAND") or "pi"
 
 
 def pi_args(name, own=False):
@@ -373,7 +388,41 @@ class Agents:
     async def fleet(self):
         agents = (await self.herdr.call("agent.list"))["agents"]
         spaces = (await self.herdr.call("workspace.list"))["workspaces"]
-        return agents, {w["workspace_id"]: w.get("label") for w in spaces}
+        labels = {w["workspace_id"]: w.get("label") for w in spaces}
+        if os.name == "nt" and WORKSPACE in labels.values():
+            # ConPTY drops custom agent state at a shell prompt. The pane
+            # label survives both that transition and reconnecting tomorrow.
+            by_id = {a["pane_id"]: a for a in agents}
+            for space, label in labels.items():
+                if label != WORKSPACE:
+                    continue
+                panes = await self.herdr.call("pane.list", {"workspace_id": space})
+                for p in panes["panes"]:
+                    marker = p.get("label") or ""
+                    if not marker.startswith("live-terminal:"):
+                        continue
+                    pane = p["pane_id"]
+                    current = by_id.get(pane, {})
+                    if current.get("agent") not in (None, "terminal"):
+                        continue
+                    name = marker.split(":", 1)[1]
+                    state = current.get("agent_status")
+                    if state not in ("idle", "working"):
+                        state = (
+                            "working" if (await self.foreground(pane))[0] else "idle"
+                        )
+                    by_id[pane] = (
+                        p
+                        | current
+                        | dict(
+                            name=name,
+                            agent="terminal",
+                            agent_status=state,
+                            labeled=True,
+                        )
+                    )
+            agents = list(by_id.values())
+        return agents, labels
 
     def pick(self, name, agents):
         want = str(name or "").strip().lower()
@@ -420,7 +469,13 @@ class Agents:
         for source in ("recent_unwrapped", "visible"):
             params = {"target": ident(agent), "source": source, "lines": 80}
             try:
-                text = (await self.herdr.call("agent.read", params))["read"]["text"]
+                if agent.get("labeled"):
+                    params.pop("target")
+                    params["pane_id"] = agent["pane_id"]
+                    method = "pane.read"
+                else:
+                    method = "agent.read"
+                text = (await self.herdr.call(method, params))["read"]["text"]
             except HerdrError as exc:
                 # herdr refuses scrollback for a working full-screen agent.
                 if source == "visible" or exc.code in ("agent_not_found", "timeout"):
@@ -496,10 +551,17 @@ class Agents:
             else:
                 # Reporting state makes a plain terminal a named herdr agent.
                 await self.report(pane, "idle")
-                renamed = await self.herdr.call(
-                    "agent.rename", {"target": pane, "name": key}
-                )
-                agent = renamed["agent"]
+                if os.name == "nt":
+                    renamed = await self.herdr.call(
+                        "pane.rename",
+                        {"pane_id": pane, "label": "live-terminal:" + key},
+                    )
+                    agent = renamed["pane"]
+                else:
+                    renamed = await self.herdr.call(
+                        "agent.rename", {"target": pane, "name": key}
+                    )
+                    agent = renamed["agent"]
                 await self.shell_ready(pane)
                 await self.type_command(pane, task)
         except Exception:
@@ -567,7 +629,10 @@ class Agents:
                 await self.herdr.call("agent.wait", wait, 8)
         if run := self.runs.get(target):
             run.finished = time.monotonic()
-        fresh = (await self.herdr.call("agent.get", {"target": target}))["agent"]
+        if agent.get("labeled"):
+            fresh = self.pick(target, (await self.fleet())[0])
+        else:
+            fresh = (await self.herdr.call("agent.get", {"target": target}))["agent"]
         result = self.summary(fresh, labels) | {"interrupted": True, "pressed": keys}
         if was not in ("working", "blocked"):
             # herdr can lag behind an agent, so the key is pressed either way.
@@ -678,7 +743,21 @@ class Agents:
         """Start pi with the person's own command by typing it into the pane's shell. herdr
         finds the agent by itself, and it is named once it is up."""
         await self.shell_ready(pane)
-        line = shlex.join([*shlex.split(PI_COMMAND), *pi_args(name, own=True)])
+        args = pi_args(name, own=True)
+        if os.name == "nt":
+            # PowerShell uses doubled apostrophes inside single-quoted paths.
+            line = (
+                PI_COMMAND
+                + " "
+                + " ".join(
+                    arg
+                    if shlex.quote(arg) == arg
+                    else "'" + arg.replace("'", "''") + "'"
+                    for arg in args
+                )
+            )
+        else:
+            line = shlex.join([*shlex.split(PI_COMMAND), *args])
         await self.herdr.call(
             "pane.send_input", {"pane_id": pane, "text": line, "keys": ["enter"]}
         )
@@ -831,8 +910,15 @@ class Agents:
 
     async def command_end(self, run):
         started, seen = time.monotonic(), False
-        while True:
+        if os.name == "nt":
+            agent = next(
+                (a for a in (await self.fleet())[0] if ident(a) == run.name), None
+            )
+            if agent is None:
+                raise HerdrError("pane_not_found", "Terminal closed.")
+        else:
             agent = (await self.herdr.call("agent.get", {"target": run.name}))["agent"]
+        while True:
             busy, _ = await self.foreground(agent["pane_id"])
             seen = seen or busy
             # A command that ends at once may never be seen in the foreground.

@@ -10,7 +10,7 @@ case "$1" in
         remote "umask 077; mkdir -p $dir/apps/screen-agent/.data/prompts"
         rsync -az -e "$transport" --exclude='.ruff_cache' --exclude='.venv' --exclude='.data' --exclude='.build' --exclude='__pycache__' \
           --exclude='.env' --exclude='.DS_Store' apps prompt_engineering just justfile .gitignore .env.example "$host:$dir/"
-        for file in README.md .claude/commands/prime.md .claude/skills/steer/SKILL.md; do
+        for file in README.md .claude/commands/prime.md .claude/skills/steer/SKILL.md .claude/skills/steer/windows.md; do
             if [[ -f "$file" ]]; then
                 rsync -azR -e "$transport" "$file" "$host:$dir/"
             fi

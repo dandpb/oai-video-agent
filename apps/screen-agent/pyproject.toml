@@ -5,6 +5,16 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "aiortc>=1.13,<2",
     "httpx>=0.28,<1",
-    "pillow>=11",
+    "opencv-python>=4.10 ; sys_platform == 'win32'",
+    "pillow>=12.1",
+    "pywin32>=308 ; sys_platform == 'win32'",
+    "pywinauto>=0.6.9 ; sys_platform == 'win32'",
     "sounddevice>=0.5",
+    "windows-capture>=2.0.1 ; sys_platform == 'win32'",
+    "winrt-windows-foundation>=3 ; sys_platform == 'win32'",
+    "winrt-windows-foundation-collections>=3 ; sys_platform == 'win32'",
+    "winrt-windows-globalization>=3 ; sys_platform == 'win32'",
+    "winrt-windows-graphics-imaging>=3 ; sys_platform == 'win32'",
+    "winrt-windows-media-ocr>=3 ; sys_platform == 'win32'",
+    "winrt-windows-storage-streams>=3 ; sys_platform == 'win32'",
 ]

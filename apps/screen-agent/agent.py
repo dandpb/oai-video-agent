@@ -21,6 +21,10 @@ HELPER = ".data/calculator"
 
 
 def calculator(*args):
+    if os.name == "nt":
+        from windows_media import calculator as windows_calculator
+
+        return windows_calculator(*args)
     return subprocess.check_output([HELPER, *args], text=True, timeout=5).strip()
 
 
@@ -38,7 +42,9 @@ def select_window(target):
         return calculator("window")
     if target.isascii() and target.isdecimal() and int(target) > 0:
         return calculator("select", target)
-    raise ValueError("Choose display, calculator, or a window ID from the capture Mac.")
+    raise ValueError(
+        "Choose display, calculator, or a window ID from the capture computer."
+    )
 
 
 def unchanged(a, b):
@@ -49,27 +55,70 @@ def unchanged(a, b):
 
 
 async def demo(problem):
-    for prompt in ("open", "solve", "result"):
-        if not Path(f".data/prompts/{prompt}.mp3").is_file():
-            raise SystemExit(
-                "Generate the three prompts with just speech prompts. "
-                "For a Mini demo, also run just mini prompts."
-            )
-    subprocess.run(["open", "-a", "Calculator"], check=True)
-    await asyncio.sleep(1)
-    window = calculator("window")
+    if os.name == "nt":
+        from windows_media import synthesize
+
+        for name, text in {
+            "open": "What app am I in? Keep watching and briefly narrate as I type.",
+            "solve": "Read the expression on screen and tell me the answer before I press Enter.",
+            "result": "I pressed Enter. What result do you see now?",
+        }.items():
+            output = Path(".data/prompts") / f"{name}.wav"
+            if not output.with_suffix(".mp3").is_file():
+                output.parent.mkdir(parents=True, exist_ok=True)
+                await asyncio.to_thread(synthesize, output, text)
+    elif any(
+        not Path(f".data/prompts/{name}.mp3").is_file()
+        for name in ("open", "solve", "result")
+    ):
+        raise SystemExit(
+            "Generate the three prompts with just speech prompts. "
+            "For a Mini demo, also run just mini prompts."
+        )
+    if os.name == "nt":
+        from windows_media import windows, is_calculator
+
+        existing = {w["hwnd"] for w in windows()}
+        os.startfile("calculator:")
+        for _ in range(40):
+            await asyncio.sleep(0.2)
+            created = [
+                str(w["hwnd"])
+                for w in windows()
+                if w["hwnd"] not in existing and is_calculator(w["hwnd"])
+            ]
+            if len(created) == 1:
+                window = created[0]
+                break
+        else:
+            raise RuntimeError("Could not identify a new Calculator window.")
+    else:
+        subprocess.run(["open", "-a", "Calculator"], check=True)
+        await asyncio.sleep(1)
+        window = calculator("window")
 
     async def press(key):
-        await asyncio.to_thread(calculator, key, window)
+        if os.name == "nt":
+            calculator(key, window)
+        else:
+            await asyncio.to_thread(calculator, key, window)
         await asyncio.sleep(0.55)
 
     await press("clear")
     await press("clear")
 
-    def grab():
-        return capture(window)
+    if os.name == "nt":
+        with closing(Feed(window)) as feed:
+            await asyncio.to_thread(feed.grab)
+            await Live(feed.grab, mode="pi").run(
+                lambda session: exercise(session, problem, press, feed.grab)
+            )
+    else:
 
-    await Live(grab).run(lambda session: exercise(session, problem, press, grab))
+        def grab():
+            return capture(window)
+
+        await Live(grab).run(lambda session: exercise(session, problem, press, grab))
 
 
 async def exercise(session, problem, press, grab):
@@ -108,9 +157,37 @@ def terminal_input():
     non-blocking too, and a long print would fail with BlockingIOError. Reading
     the terminal through its own open file leaves stdout alone.
     """
-    if sys.stdin.isatty():
+    if os.name != "nt" and sys.stdin.isatty():
         return open(os.ttyname(sys.stdin.fileno()), "rb", buffering=0)
     return sys.stdin
+
+
+async def questions_reader(devices):
+    reader = asyncio.StreamReader()
+    loop = asyncio.get_running_loop()
+    if os.name != "nt":
+        pipe, _ = await loop.connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), terminal_input()
+        )
+        devices.callback(pipe.close)
+        return reader
+
+    # Console handles do not support Proactor read pipes. A blocked console
+    # read must not hold up asyncio.run() when a voice session times out.
+    import threading
+
+    def read():
+        try:
+            stream = getattr(sys.stdin.buffer, "raw", sys.stdin.buffer)
+            while data := stream.read(4096):
+                loop.call_soon_threadsafe(reader.feed_data, data)
+            loop.call_soon_threadsafe(reader.feed_eof)
+        except (ValueError, OSError, RuntimeError):
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(reader.feed_eof)
+
+    threading.Thread(target=read, daemon=True).start()
+    return reader
 
 
 STANDBY = 30  # quiet seconds before a live session goes to standby
@@ -141,31 +218,14 @@ async def watch(target, voice=False, minutes=5, mode="herdr", standby=0, fps=FPS
     window = select_window(target)
     # Check the agent mode before the paid session starts.
     tell(await load(mode).check(), "setup")
-    reader = asyncio.StreamReader()
-    pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
-        lambda: asyncio.StreamReaderProtocol(reader), terminal_input()
-    )
     devices = ExitStack()
     speaker = None
-    if voice:
-        import sounddevice as sd
-
-        speaker = devices.enter_context(
-            sd.RawOutputStream(samplerate=RATE, channels=1, dtype="int16")
-        )
+    timer = None
 
     async def questions(session):
+        reader = await questions_reader(devices)
         if voice:
-            # Open the microphone once the call is up so no backlog builds.
-            devices.enter_context(
-                sd.RawInputStream(
-                    samplerate=RATE,
-                    channels=1,
-                    dtype="int16",
-                    blocksize=SAMPLES,
-                    callback=session.voice.microphone,
-                )
-            )
+            microphone.start()
         ways = "Speak or type" if voice else "Type"
         show = session.console.tell
         show(
@@ -174,7 +234,7 @@ async def watch(target, voice=False, minutes=5, mode="herdr", standby=0, fps=FPS
         )
         turn = 0
         while line := await reader.readline():
-            text = line.decode().strip()
+            text = line.decode(errors="replace").strip()
             if text == "/quit":
                 break
             if not text:
@@ -197,30 +257,60 @@ async def watch(target, voice=False, minutes=5, mode="herdr", standby=0, fps=FPS
                 show("Keep each question under 501 characters.")
                 continue
             turn += 1
-            audio = session.folder / f"question-{turn}.aiff"
-            await asyncio.to_thread(
-                subprocess.run,
-                ["say", "-o", str(audio), "--", text],
-                check=True,
-                timeout=10,
-            )
+            if os.name == "nt":
+                from windows_media import synthesize
+
+                audio = session.folder / f"question-{turn}.wav"
+                await asyncio.to_thread(synthesize, audio, text)
+            else:
+                audio = session.folder / f"question-{turn}.aiff"
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["say", "-o", str(audio), "--", text],
+                    check=True,
+                    timeout=10,
+                )
             await session.ask(f"question-{turn}", audio)
             show("Next question or /quit")
 
     try:
+        if voice:
+            import sounddevice as sd
+
+            # Reserve both devices before billing. Start input only when connected.
+            microphone = sd.RawInputStream(
+                samplerate=RATE,
+                channels=1,
+                dtype="int16",
+                blocksize=SAMPLES,
+                callback=lambda data, *_: call.voice.microphone(data),
+            )
+            devices.callback(microphone.close)
+            speaker = devices.enter_context(
+                sd.RawOutputStream(samplerate=RATE, channels=1, dtype="int16")
+            )
         feed = Feed(window)
         devices.callback(feed.close)
         await asyncio.to_thread(feed.grab)  # a frame first, then the paid session
         async with asyncio.timeout(minutes * 60) as timer:
             info = {"target": target, "voice": voice, "minutes": minutes}
-            await Live(feed.grab, speaker, mode, info, standby, fps).run(questions)
+            call = Live(feed.grab, speaker, mode, info, standby, fps)
+            # Keep the hard deadline, but make pending work visible before shutdown.
+            warning = asyncio.get_running_loop().call_later(
+                minutes * 60 - 15,
+                call.console.tell,
+                "15 seconds left. Unfinished private agents will stop at the time limit.",
+            )
+            try:
+                await call.run(questions)
+            finally:
+                warning.cancel()
     except TimeoutError:
-        if not timer.expired():
+        if timer is None or not timer.expired():
             raise
         tell(f"{minutes}-minute limit reached.")
     finally:
         devices.close()
-        pipe.close()
 
 
 RUNS = Path(".data/runs")  # one folder per session
@@ -295,7 +385,7 @@ async def talk(seconds):
         sd.RawOutputStream(samplerate=RATE, channels=1, dtype="int16") as speaker,
     ):
         await asyncio.to_thread(feed.grab)  # a frame first, then the paid session
-        session = Live(feed.grab, speaker)
+        session = Live(feed.grab, speaker, mode="pi" if os.name == "nt" else "herdr")
         with sd.RawInputStream(
             samplerate=RATE,
             channels=1,
@@ -319,7 +409,9 @@ def options():
     live.add_argument("minutes", type=session_minutes, nargs="?", default=LIVE_MINUTES)
     for sub in (typed, live):
         # herdr: agents and terminals in herdr panes. pi: private pi processes.
-        sub.add_argument("--agents", choices=MODES, default="herdr")
+        sub.add_argument(
+            "--agents", choices=MODES, default="pi" if os.name == "nt" else "herdr"
+        )
         # Your own command that starts pi in a herdr pane, such as the ipi function.
         sub.add_argument("--pi", metavar="COMMAND")
         # Go to standby ($0.02 a minute) after this many quiet seconds. 0 keeps it
@@ -343,9 +435,16 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = options()
     args = parser.parse_args()
-    if args.mode != "reset":
-        calculator()
     try:
+        if (
+            args.mode not in ("windows", "reset")
+            and not os.getenv("OPENAI_API_KEY", "").strip()
+        ):
+            raise RuntimeError(
+                "Set OPENAI_API_KEY in the environment or project .env before starting a paid session."
+            )
+        if args.mode != "reset":
+            calculator()
         if args.mode == "reset":
             asyncio.run(reset(args.force))
         elif args.mode == "windows":
@@ -371,7 +470,7 @@ if __name__ == "__main__":
             )
         else:
             asyncio.run(talk(args.seconds))
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
     except KeyboardInterrupt:
         pass

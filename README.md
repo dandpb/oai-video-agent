@@ -21,6 +21,10 @@ GPT-Live hears you and sees your screen over WebRTC, but it cannot call your too
 
 ## Install
 
+### Windows 11 x64
+
+See [Windows setup and validation](WINDOWS.md) for native screen and window capture, voice, desktop control and herdr panes. Run `just install`, `just check` and `just agent doctor` in PowerShell. Windows defaults to Pi for private agents. The remaining installation steps describe macOS.
+
 ### Agentic Install
 
 ```bash
@@ -154,7 +158,7 @@ GPT-Live has no custom tools of its own. Ask it to list its tools and it names o
 
 | Mode | Who receives `delegate` | Where tools go |
 |---|---|---|
-| **Responses (used here)** | An OpenAI backend model, `gpt-6.3-astra` at low reasoning. | `delegation.responses.tools`. This app runs them. |
+| **Responses (used here)** | Windows Pi sessions default to `gpt-6-luna`. Other sessions use `gpt-6.3-astra`. Both use low reasoning. | `delegation.responses.tools`. This app runs them. |
 | Client | Your own code. | Anything you run, such as pi, a local model or a software factory. |
 
 ### Example tool

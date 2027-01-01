@@ -4,6 +4,10 @@ description: Install the GPT-Live screen agent — macOS prerequisites, uv depen
 
 # Install GPT-Live Screen Agent
 
+## Windows
+
+On Windows x64, use WINDOWS.md and the Windows recipes instead of the Mac workflow below. Run `just install` and `just check`. The optional `just agent doctor` checks a frame and a brief microphone sample locally. Never start a billed call as an installation check.
+
 ## Purpose
 
 Set up the GPT-Live screen agent on a Mac: check the tools it needs, install the Python dependencies, the two Swift helpers and the steer CLI, confirm the API keys are set, check herdr and pi for voice-started agents, and run the offline checks. This is an interactive, agentic process — ask the user when choices are needed.

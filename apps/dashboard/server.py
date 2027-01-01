@@ -228,7 +228,7 @@ def code_compiles(folder=HERE):
     """False while an edit is half saved, so a restart never lands on broken code."""
     try:
         for name in CODE:
-            compile((folder / name).read_text(), name, "exec")
+            compile((folder / name).read_text(encoding="utf-8"), name, "exec")
     except (OSError, SyntaxError):
         return False
     return True
@@ -261,7 +261,7 @@ def resolve(name, roots):
     raise SystemExit(f"No run named {name!r} in {', '.join(map(str, roots))}.")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="GPT-Live dashboard, display only.")
     parser.add_argument("--runs", type=Path, default=RUNS, help="folder of run folders")
     parser.add_argument("--port", type=int, default=8765)
@@ -272,7 +272,7 @@ def main():
         "--backend-model",
         help="backend model to assume for runs recorded without a config event",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.speed <= 0:
         raise SystemExit("Speed must be above 0.")
     roots = [args.runs.expanduser().resolve()]
@@ -332,8 +332,17 @@ def main():
         keep = [a for a in sys.argv[1:] if a != "--no-open"]
         if "--port" not in keep:
             keep += ["--port", str(server.server_address[1])]
+        if os.name == "nt":
+            # Windows execv replaces the PID and orphans the replacement.
+            # Return to the launcher to load both modules in the same process.
+            return [*keep, "--no-open"]
         os.execv(sys.executable, [sys.executable, sys.argv[0], *keep, "--no-open"])
 
 
 if __name__ == "__main__":
-    main()
+    import runpy
+    args = None
+    run = main
+    while (args := run(args)) is not None:
+        sys.modules.pop("fold", None)
+        run = runpy.run_path(str(HERE / "server.py"))["main"]

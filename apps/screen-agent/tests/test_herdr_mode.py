@@ -31,7 +31,7 @@ from herdr_mode import (
 class HerdrCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # A short folder name keeps the socket path inside the macOS limit.
-        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        temp = tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp")
         self.addCleanup(temp.cleanup)
         self.fake = await FakeHerdr(temp.name).start()
         self.addAsyncCleanup(self.fake.stop)
@@ -444,6 +444,13 @@ class TerminalTests(HerdrCase):
         self.assertEqual((name, outcome), ("tests", "finished"))
         self.assertIn("out: just check", detail)
         self.assertEqual(await self.status("tests"), "idle")
+        if os.name == "nt":
+            # ConPTY can discard reported state as soon as the shell is idle.
+            next(iter(self.fake.panes.values()))["agent"] = None
+            self.assertEqual(await self.status("tests"), "idle")
+            self.assertIn(
+                "out: just check", (await self.agents.view("tests"))["screen"]
+            )
 
     async def test_terminal_view_interrupt_and_second_command(self):
         await self.agents.create("server", "slow server", "terminal")
@@ -526,10 +533,12 @@ class DefinitionTests(unittest.TestCase):
             load("tmux")
 
     def test_socket_follows_the_herdr_environment(self):
-        home = Path.home() / ".config" / "herdr"
-        with patch.dict(os.environ, {}, clear=True):
+        home = (
+            Path(os.environ["APPDATA"]) if os.name == "nt" else Path.home() / ".config"
+        ) / "herdr"
+        with patch.dict(os.environ, {"HERDR_SESSION": "", "HERDR_SOCKET_PATH": ""}):
             self.assertEqual(socket_path(), home / "herdr.sock")
-        with patch.dict(os.environ, {"HERDR_SESSION": "demo"}, clear=True):
+        with patch.dict(os.environ, {"HERDR_SESSION": "demo", "HERDR_SOCKET_PATH": ""}):
             self.assertEqual(socket_path(), home / "sessions/demo/herdr.sock")
         with patch.dict(os.environ, {"HERDR_SOCKET_PATH": "/tmp/x.sock"}, clear=True):
             self.assertEqual(socket_path(), Path("/tmp/x.sock"))
@@ -559,7 +568,9 @@ class DefinitionTests(unittest.TestCase):
         )
 
     def test_pi_session_reader_skips_bad_lines(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as f:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".jsonl", delete_on_close=False
+        ) as f:
             f.write('not json\n{"type": "session"}\n')
             f.flush()
             info = read_pi_session(f.name)

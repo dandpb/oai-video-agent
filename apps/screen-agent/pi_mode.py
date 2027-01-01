@@ -27,10 +27,30 @@ from agents import (
 DIALOGS = {"select", "confirm", "input", "editor"}
 
 
+def executable(command):
+    """Run npm Pi via Node, avoiding cmd.exe expansion of paths and arguments."""
+    if os.name == "nt" and command[0] == "pi":
+        shim = Path(shutil.which("pi") or "pi")
+        if not shim.suffix and shim.with_suffix(".cmd").exists():
+            shim = shim.with_suffix(".cmd")
+        if shim.suffix.lower() in (".cmd", ".bat"):
+            package = shim.parent / "node_modules/@earendil-works/pi-coding-agent"
+            manifest = json.loads(
+                (package / "package.json").read_text(encoding="utf-8")
+            )
+            entry = package / manifest["bin"]["pi"]
+            node = shutil.which("node")
+            if not entry.is_file() or not node:
+                raise RuntimeError("Install Node and the Pi coding agent with npm.")
+            return [node, str(entry), *command[1:]]
+    return command
+
+
 async def check():
     """Fail before the paid session starts if pi is missing."""
     if not shutil.which("pi"):
         raise RuntimeError("pi mode needs the pi coding agent on PATH.")
+    executable(["pi"])
     return "Agents: pi mode. Each agent is a private pi process."
 
 
@@ -46,13 +66,38 @@ def pi_command(name, sessions):
         str(sessions),
         "--no-extensions",
         "--thinking",
-        os.environ.get("PI_AGENT_THINKING", "low"),
+        os.environ.get("PI_AGENT_THINKING") or "low",
         "--append-system-prompt",
         str(OPERATOR_PROMPT),
         "--skill",
         str(STEER_SKILL),
     ]
-    if model := os.environ.get("PI_AGENT_MODEL"):
+    model = os.environ.get("PI_AGENT_MODEL")
+    if os.name == "nt" and not model:
+        model = "openai/gpt-6-luna"
+    if model == "openai/gpt-6-luna":
+        # Pi releases may predate Luna. Keep its registry local to this project.
+        profile = Path(__file__).resolve().parent / ".data" / "pi-luna"
+        profile.mkdir(parents=True, exist_ok=True)
+        registry = {
+            "providers": {
+                "openai": {
+                    "api": "openai-responses",
+                    "models": [
+                        {
+                            "id": "gpt-6-luna",
+                            "reasoning": True,
+                            "input": ["text", "image"],
+                        }
+                    ],
+                }
+            }
+        }
+        path = profile / "models.json"
+        if not path.exists():
+            path.write_text(json.dumps(registry), encoding="utf-8")
+        command += ["--agent-dir", str(profile)]
+    if model:
         command += ["--model", model]
     return command
 
@@ -62,7 +107,7 @@ _AGENT = {"type": "string", "description": "The agent's name as the tools return
 TOOLS = [
     tool(
         "create_agent",
-        "Start a pi agent to do work on this Mac, in an app or in code. It runs in "
+        "Start a pi agent to do work on this computer, in an app or in code. It runs in "
         "the background and can operate the screen. Returns right away.",
         {
             "name": {
@@ -204,7 +249,7 @@ class Agents:
         home.mkdir(parents=True, exist_ok=True)
         agent = Agent(key, task, cwd, home / "events.jsonl")
         agent.proc = await asyncio.create_subprocess_exec(
-            *self.command(key, self.folder / "sessions"),
+            *executable(self.command(key, self.folder / "sessions")),
             cwd=cwd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -352,7 +397,7 @@ class Agents:
             agent.stderr.append(line.decode(errors="replace").strip())
 
     def record(self, agent, entry):
-        with agent.log.open("a") as f:
+        with agent.log.open("a", encoding="utf-8") as f:
             print(
                 json.dumps({"t": round(time.monotonic() - agent.started, 2), **entry}),
                 file=f,
@@ -439,7 +484,9 @@ class Agents:
             for stop in (
                 None,
                 proc.terminate,
-                lambda: os.killpg(proc.pid, signal.SIGKILL),
+                proc.kill
+                if os.name == "nt"
+                else lambda: os.killpg(proc.pid, signal.SIGKILL),
             ):
                 if stop:
                     try:

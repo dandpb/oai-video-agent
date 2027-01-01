@@ -7,6 +7,7 @@ is pressed, and "fail" ends the turn with a model error.
 """
 
 import asyncio
+import os
 import json
 from pathlib import Path
 
@@ -39,7 +40,16 @@ class FakeHerdr:
         self.open = set()  # requests in flight
 
     async def start(self):
-        self.server = await asyncio.start_unix_server(self.serve, self.path)
+        if os.name == "nt":
+
+            def protocol():
+                return asyncio.StreamReaderProtocol(asyncio.StreamReader(), self.serve)
+
+            (self.server,) = await asyncio.get_running_loop().start_serving_pipe(
+                protocol, "\\\\.\\pipe\\" + self.path
+            )
+        else:
+            self.server = await asyncio.start_unix_server(self.serve, self.path)
         return self
 
     async def stop(self):
@@ -49,7 +59,8 @@ class FakeHerdr:
         for task in list(self.open):
             task.cancel()
         self.server.close()
-        await self.server.wait_closed()
+        if os.name != "nt":
+            await self.server.wait_closed()
 
     def sent(self, method):
         return [params for name, params in self.calls if name == method]
@@ -321,6 +332,10 @@ class FakeHerdr:
             await self.on_pane_close({"pane_id": pane})
         return {"type": "ok"}
 
+    async def on_pane_rename(self, params):
+        self.pane(params["pane_id"])["label"] = params["label"]
+        return await self.on_pane_get(params)
+
     async def on_pane_list(self, params):
         space = params.get("workspace_id")
         # Like herdr, in layout order and not in the order the panes were made.
@@ -330,6 +345,7 @@ class FakeHerdr:
                 {
                     "pane_id": pane,
                     "workspace_id": self.panes[pane]["workspace_id"],
+                    "label": self.panes[pane].get("label"),
                     "tab_id": f"{self.panes[pane]['workspace_id']}:t1",
                 }
                 for pane in order

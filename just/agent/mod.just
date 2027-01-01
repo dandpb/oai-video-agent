@@ -1,12 +1,40 @@
 set working-directory := "../../apps/screen-agent"
 set positional-arguments
+set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-cu"]
 
-# List commands for this Mac
+default_mode := if os() == "windows" { "pi" } else { "herdr" }
+
+# Check Windows devices locally without opening a paid session
+[windows]
+doctor:
+    uv run --locked python doctor_windows.py
+
+# Start or attach to the Windows terminal workspace
+[windows]
+herdr:
+    .data/herdr/herdr.exe
+
+# List agent commands
 [default]
 default:
     @just --list agent
 
+# Run a visible temporary window and verify input and changing video locally
+[windows]
+desktop-check:
+    uv run --locked python desktop_check.py
+
+# Run the Windows desktop CLI
+[windows]
+steer *args:
+    uv run --locked python steer_windows.py "$@"
+
+[windows]
+build:
+    uv sync --locked --python 3.12
+
 # Build the macOS Calculator and screen stream helpers
+[unix]
 build:
     mkdir -p .data
     swiftc calculator.swift -o .data/calculator
@@ -25,7 +53,7 @@ talk seconds="300":
     uv run --locked python agent.py talk "$1"
 
 # Speak or type about screen, run agents by voice in herdr or pi mode. Standby after 30 quiet seconds, --standby 0 turns it off (paid)
-live target="display" minutes="120" agents="herdr" *options:
+live target="display" minutes="120" agents=default_mode *options:
     t="$1"; m="$2"; a="$3"; shift 3; uv run --locked python agent.py live "$t" "$m" --agents "$a" "$@"
 
 # Same as live, with voice-started agents booted by your ipi shell function (paid)
@@ -37,12 +65,12 @@ reset *options:
     uv run --locked python agent.py reset "$@"
 
 # Ask typed questions about screen (paid)
-watch target="display" agents="herdr":
+watch target="display" agents=default_mode:
     uv run --locked python agent.py watch "$1" --agents "$2"
 
 # Explain one local window once (paid)
 explain target="calculator":
-    printf '%s\n' /explain /quit | uv run --locked python agent.py watch "$1"
+    printf '%s\n' /explain /quit | uv run --locked python agent.py watch "$1" --agents "{{default_mode}}"
 
 # Read a local transcript offline
 review run="latest":

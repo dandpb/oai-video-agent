@@ -214,7 +214,7 @@ class Console:
                 sentence["text"][: found.end()],
                 sentence["text"][found.end() :],
             )
-            say(render(sentence["start"], who, done))
+            self.line(sentence["start"], who, done)
             sentence["start"], sentence["text"] = seconds, rest
             self.release()
         if self.held and now - self.held[0][0] > HOLD:
@@ -237,8 +237,16 @@ class Console:
             if cut:
                 self.cut[who] = time.monotonic()
                 text += " …"
-            say(render(sentence["start"], who, text))
+            self.line(sentence["start"], who, text)
         self.release()
+
+    def line(self, start, who, text):
+        # Windows timers with equal deadlines can fire in either order.
+        if any(s["start"] < start for s in self.speech.values()):
+            self.held.append((time.monotonic(), (start, who, text)))
+            self.held.sort(key=lambda item: item[1][0])
+        else:
+            say(render(start, who, text))
 
     def release(self):
         """Print the held event lines that started before every sentence still being spoken."""
