@@ -9,6 +9,11 @@ default_mode := if os() == "windows" { "pi" } else { "herdr" }
 doctor:
     uv run --locked python doctor_windows.py
 
+# Select visible catalogue monsters in one foreground OTClient. Hold Esc to stop.
+[windows]
+battle hwnd monsters:
+    uv run --locked python otclient_battle.py "$1" "$2"
+
 # Start or attach to the Windows terminal workspace
 [windows]
 herdr:

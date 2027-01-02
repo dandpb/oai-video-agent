@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import threading
 import time
 import wave
@@ -135,7 +136,7 @@ def session_config(mode="herdr", standby=0, *, windows=False):
             "Respond in the speaker's language, defaulting to Brazilian Portuguese.",
         )
         config["instructions"] += (
-            " Confirm game movement only with a verified map displacement. Never repeat a failed step without a new request. Require confirmation for irreversible actions, purchases, sending, deletion or permission changes."
+            " Delegate requested OTClient step counts together in one request. For a stop or correction, delegate immediately. Confirm game movement only with a verified map displacement. Never infer damage from selecting a target. Never repeat a failed step without a new request. Require confirmation for irreversible actions, purchases, sending, deletion or permission changes."
         )
     return config
 
@@ -146,6 +147,8 @@ class Live:
         self.windows_pi = os.name == "nt" and self.mode == "pi"
         self.native_lock = asyncio.Lock()
         self.stop_native = threading.Event()
+        self.game_interrupt = None
+        self.game_words = ""
         self.native_calls = set()
         self.shared_target = (info or {}).get("target")
         self.config = session_config(self.mode, standby, windows=self.windows_pi)
@@ -257,6 +260,12 @@ class Live:
         if self.pc.connectionState == "failed":
             self.fail(RuntimeError("WebRTC failed"))
 
+    def interrupt_game(self):
+        if self.game_interrupt is None or self.game_interrupt.is_set():
+            return False
+        self.game_interrupt.set()
+        return True
+
     def receive(self, msg):
         event = json.loads(msg)
         kind = event["type"]
@@ -266,6 +275,7 @@ class Live:
         elif kind == "session.closed":
             self.log(kind, usage=event.get("usage"))
             self.stop_native.set()
+            self.interrupt_game()
             self.closed.set()
             if not self.closing:
                 self.fail(RuntimeError("The server ended the session"))
@@ -273,6 +283,16 @@ class Live:
             self.fail(RuntimeError(str(event["error"])))
         elif kind in SPEAKERS:
             delta = event["delta"]
+            if kind == "session.input_transcript.delta" and self.game_interrupt:
+                self.game_words = (self.game_words + delta)[-80:]
+                if (
+                    re.search(
+                        r"(?i)\b(para|pare|parar|pára|stop|espera|chega|cancela|volta|não|nao)\b",
+                        self.game_words,
+                    )
+                    and self.interrupt_game()
+                ):
+                    self.note("game_interrupted", reason="voice")
             if kind == "session.output_transcript.delta":
                 self.output += delta
                 self.last_word = time.monotonic()
@@ -359,6 +379,54 @@ class Live:
             )
         )
 
+    async def windows_action(self, name, args, call_id):
+        from windows_actions import open_live_dashboard, otclient_step
+
+        if call_id in self.native_calls:
+            raise ValueError("Duplicate native call skipped.")
+        self.native_calls.add(call_id)
+        if name.startswith("otclient_") and self.native_lock.locked():
+            self.interrupt_game()
+            raise RuntimeError("Input busy. Game command skipped, not queued.")
+        async with self.native_lock:
+            if self.closing or self.closed.is_set():
+                raise RuntimeError("Session ending.")
+            if name == "open_live_dashboard":
+                return await asyncio.to_thread(open_live_dashboard, self.stop_native)
+            hwnd = (
+                None
+                if self.shared_target in (None, "display")
+                else int(self.shared_target)
+            )
+            if name == "open_chrome_url":
+                from chrome_windows import open_chrome_url
+
+                return await open_chrome_url(args["url"], hwnd)
+            if name == "otclient_step":
+                return await asyncio.to_thread(
+                    otclient_step, args["direction"], hwnd, self.stop_native
+                )
+
+            from otclient_windows import attack, walk
+
+            self.game_words = ""
+            self.game_interrupt = threading.Event()
+            try:
+                if name == "otclient_walk":
+                    return await asyncio.to_thread(
+                        walk,
+                        args["direction"],
+                        args["count"],
+                        hwnd,
+                        self.game_interrupt,
+                    )
+                return await asyncio.to_thread(
+                    attack, args["name"], args["which"], hwnd, self.game_interrupt
+                )
+            finally:
+                self.game_interrupt.set()
+                self.game_interrupt = None
+
     async def call(self, item):
         # The backend asked for a tool. Run it here, return the result, then
         # tell the backend to continue. To add a tool, register it in
@@ -373,35 +441,16 @@ class Live:
             args = json.loads(item["arguments"] or "{}")
             if name == "save_note":
                 result = self.save_note(**args)
+            elif self.windows_pi and name == "otclient_stop":
+                result = {"interrupted": self.interrupt_game()}
             elif self.windows_pi and name in (
+                "otclient_walk",
+                "otclient_attack",
                 "otclient_step",
                 "open_live_dashboard",
                 "open_chrome_url",
             ):
-                from windows_actions import open_live_dashboard, otclient_step
-
-                async with self.native_lock:
-                    if self.closing or self.closed.is_set():
-                        return
-                    if call_id in self.native_calls:
-                        raise ValueError("Duplicate native call skipped.")
-                    self.native_calls.add(call_id)
-                    if name == "open_live_dashboard":
-                        result = await asyncio.to_thread(
-                            open_live_dashboard, self.stop_native
-                        )
-                    else:
-                        hwnd = None
-                        if self.shared_target not in (None, "display"):
-                            hwnd = int(self.shared_target)
-                        if name == "open_chrome_url":
-                            from chrome_windows import open_chrome_url
-
-                            result = await open_chrome_url(args["url"], hwnd)
-                        else:
-                            result = await asyncio.to_thread(
-                                otclient_step, args["direction"], hwnd, self.stop_native
-                            )
+                result = await self.windows_action(name, args, call_id)
             elif name in self.agent_tools:
                 result = await self.agents.call(name, args)
             else:
@@ -539,6 +588,7 @@ class Live:
                 raise
         finally:
             self.stop_native.set()
+            self.interrupt_game()
             self.closing = True
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

@@ -151,6 +151,39 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await self.tool_call("otclient_step", {"direction": "left"})
             move.assert_called_once_with("left", 1234, self.session.stop_native)
 
+    async def test_walk_interrupt_preempts_next_step(self):
+        self.session.windows_pi = True
+        self.session.shared_target = "123"
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def walking(direction, count, hwnd, stop):
+            self.assertEqual((direction, count, hwnd), ("left", 10, 123))
+            loop.call_soon_threadsafe(started.set)
+            self.assertTrue(stop.wait(2))
+            return {"confirmed": 2, "reason": "interrupted"}
+
+        with patch("otclient_windows.walk", side_effect=walking):
+            task = asyncio.create_task(self.tool_call("otclient_walk", {"direction":"left","count":10}))
+            await asyncio.wait_for(started.wait(), 1)
+            self.event("session.input_transcript.delta", delta=" Vol")
+            self.event("session.input_transcript.delta", delta="ta")
+            sent = await task
+        self.assertEqual(json.loads(sent[0]["item"]["output"])["confirmed"], 2)
+
+    async def test_game_attack_direct_no_pi_or_queued_click(self):
+        self.session.windows_pi = True
+        self.session.shared_target = "display"
+        args = {"name": "Mountain Troll", "which": "next"}
+        with patch("otclient_windows.attack", return_value={"target_confirmed": True}) as attack:
+            async with self.session.native_lock:
+                with self.assertRaisesRegex(RuntimeError, "busy"):
+                    await self.session.windows_action("otclient_attack", args, "busy")
+            attack.assert_not_called()
+            sent = await self.tool_call("otclient_attack", args)
+            self.assertTrue(json.loads(sent[0]["item"]["output"])["target_confirmed"])
+            self.assertEqual(attack.call_args.args[:3], ("Mountain Troll", "next", None))
+
     async def test_chrome_uses_selected_window_and_reports_unverified_redirect(self):
         self.session.windows_pi = True
         self.session.shared_target = "420"

@@ -53,6 +53,12 @@ Start `just agent live display 5 pi` and speak in Portuguese or English. On spea
 2. If the first step succeeded, ask for a step back to the left. In `events.jsonl`, verify opposite `map_shift_px` values and `movement_confirmed=true` for both steps. Do not move manually during the comparison.
 3. Say “Abra o dashboard desta aplicação”. The `open_live_dashboard` tool checks the local dashboard HTML and starts the server if needed. It opens the verified address in the default browser. The dashboard runs separately after the voice session ends. Its startup log is in `apps/screen-agent/.data/dashboard-launch.log`.
 
+## OTClient controls
+
+The optional Battle List monitor requests an active display during foreground capture. It releases the request on pause or exit. Its JSON log includes capture health, recovery attempts, selection evidence and the worker exit code. See [monitor diagnostics](apps/screen-agent/TIBIA-INTERACTION.md#diagnosing-a-quiet-monitor).
+
+See [OTClient interaction and verification](apps/screen-agent/TIBIA-INTERACTION.md) for counted walks, voice cancellation, direct Battle List targeting and the optional local monitor. Keep OTClient focused. For a counted walk, compare the number of confirmed steps with the requested count. Do not assume that sending an arrow caused movement.
+
 ## Open a Chrome address by voice
 
 Use Windows Pi mode and share the display or the Chrome window. On a shared display, bring the desired Chrome window to the front if several are open. Say “Abra uma nova guia no Chrome com o endereço example ponto com”. The agent uses `open_chrome_url`, opens a new tab, fills the native address bar and reads the value back before pressing Enter. It leaves the clipboard alone.
