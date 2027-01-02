@@ -95,7 +95,20 @@ def viewport(frame):
                 ):
                     boxes.append((left + 1, top, span / 15))
                     break
-    return boxes[0] if len(boxes) == 1 else None
+    if not boxes:
+        return None
+    # A dark map tile touching a thin border can add a second adjacent
+    # edge. Only collapse fits whose outer boundaries agree within 2 px.
+    best = max(boxes, key=lambda box: box[2])
+    x, y, tile = best
+    if any(
+        abs(left - x) > 2
+        or abs(top - y) > 2
+        or abs((left + 15 * size) - (x + 15 * tile)) > 2
+        for left, top, size in boxes
+    ):
+        return None
+    return best
 
 
 def tile_shift(before, after, direction, box):
@@ -138,7 +151,7 @@ def tile_shift(before, after, direction, box):
 
 
 @contextmanager
-def game(hwnd, stop):
+def game(hwnd, stop, *, stream=None, interval_ms=100):
     import win32api
     import win32gui
 
@@ -161,8 +174,11 @@ def game(hwnd, stop):
             raise RuntimeError("Window changed or input interrupted.")
 
     guard()
-    with frames(hwnd, (meta["pid"], meta["app"])) as grab:
-        yield meta, grab, guard
+    if stream is not None:
+        yield meta, stream, guard
+    else:
+        with frames(hwnd, (meta["pid"], meta["app"]), interval_ms=interval_ms) as grab:
+            yield meta, grab, guard
 
 
 def walk(direction, count, hwnd=None, stop=None):
@@ -174,8 +190,10 @@ def walk(direction, count, hwnd=None, stop=None):
         raise ValueError("Specify a direction and 1 to 12 steps.")
     from steer_windows import hotkey
 
-    with game(hwnd, stop) as (meta, grab, guard):
-        before = grab()
+    with game(hwnd, stop, interval_ms=50) as (meta, grab, guard):
+        before = fresh(grab, grab(), guard, 0.55)
+        if before is None:
+            raise RuntimeError("No fresh OTClient frame. No key sent.")
         box = viewport(before)
         if not box and count > 1:
             raise RuntimeError("Cannot locate the map for consecutive steps.")
@@ -189,6 +207,18 @@ def walk(direction, count, hwnd=None, stop=None):
             lambda: hotkey(direction, meta["hwnd"]),
             motion,
         )
+
+
+def step_frames(start, box, grab, guard):
+    for delay in (0.15,) if box else (0.87, 1.25):
+        while (remaining := start + delay - time.monotonic()) > 0:
+            time.sleep(min(0.04, remaining))
+            guard()
+        yield grab()
+    while box and time.monotonic() < start + 1.36:
+        time.sleep(0.012)
+        guard()
+        yield grab()
 
 
 def walk_frames(direction, count, before, box, grab, guard, press, legacy):
@@ -211,13 +241,9 @@ def walk_frames(direction, count, before, box, grab, guard, press, legacy):
             result["sent"] = True
             result["sent_count"] += 1
             last = before
-            for delay in (
-                (0.20, 0.31, 0.43, 0.56, 0.70, 0.88, 1.1, 1.36) if box else (0.87, 1.25)
-            ):
-                while (remaining := start + delay - time.monotonic()) > 0:
-                    time.sleep(min(0.04, remaining))
-                    guard()
-                current = grab()
+            # Only run the matcher on a new capture. A late frame should not
+            # have to wait for the next animation checkpoint.
+            for current in step_frames(start, box, grab, guard):
                 if current is last:
                     continue
                 last = current
@@ -256,13 +282,7 @@ class Row:
         return abs(self.x - other.x) <= 4 and abs(self.y - other.y) <= 3
 
 
-def battle_rows(image, words, name):
-    """Accept a complete name only below a Battle List title and above a life bar."""
-    import numpy as np
-
-    wanted = " ".join(name.casefold().split()) if name is not None else None
-    if wanted is not None and (not wanted or len(wanted) > 50):
-        raise ValueError("Specify the visible monster name.")
+def battle_title(words):
     titles = []
     for e in words:
         x, y, r, b = e["rect"]
@@ -278,11 +298,20 @@ def battle_rows(image, words, name):
             or label == "battlelist"
         ):
             titles.append((x, b, b - y))
-    if len(titles) != 1:
+    return titles[0] if len(titles) == 1 and titles[0][2] >= 6 else None
+
+
+def battle_rows(image, words, name):
+    """Accept a complete name only below a Battle List title and above a life bar."""
+    import numpy as np
+
+    wanted = " ".join(name.casefold().split()) if name is not None else None
+    if wanted is not None and (not wanted or len(wanted) > 50):
+        raise ValueError("Specify the visible monster name.")
+    title = battle_title(words)
+    if title is None:
         return []
-    left, top, scale = titles[0]
-    if scale < 6:
-        return []
+    left, top, scale = title
     labels = sorted(
         (
             w
@@ -309,12 +338,15 @@ def battle_rows(image, words, name):
         if abs(x - left) > 1.5 * scale or right - x < scale:
             continue
         bar = np.asarray(
-            image.crop((x, bottom, x + 9 * scale, bottom + scale)).convert("RGB")
+            image.crop((x, bottom, x + 9 * scale, bottom + scale + 2)).convert("RGB")
         )
         # Require the horizontal black frame and a nonempty coloured health strip.
-        if (bar.max(axis=2) < 30).sum(axis=1).max() < 7 * scale or (
-            np.ptp(bar, axis=2) > 45
-        ).sum() < scale:
+        # The strip fills from the left even when only a few HP remain.
+        edge = (bar.max(axis=2) < 35).sum(axis=1) >= 7 * scale
+        ink = (np.ptp(bar[:, : max(6, scale // 2)], axis=2) > 45).any(axis=1)
+        if not any(
+            ink[i + 1 : i + 1 + scale // 2].sum() >= 2 for i in np.flatnonzero(edge)
+        ):
             continue
         rgb = np.asarray(image.crop((x, y, right, bottom)).convert("RGB"), dtype=int)
         red = (
@@ -328,14 +360,142 @@ def battle_rows(image, words, name):
     return matches
 
 
-def read_battle(image, name):
+def health_bars(im, title):
+    import numpy as np
+
+    x, y, s = title
+    x0 = max(0, x - 2 * s)
+    y0 = y + s
+    rgb = np.array(
+        im.crop(
+            (x0, y0, min(im.width, x + 17 * s), min(im.height, y + 42 * s))
+        ).convert("RGB")
+    )
+    black = (rgb[:, :, 0] < 36) & (rgb[:, :, 1] < 36) & (rgb[:, :, 2] < 36)
+    mask = np.ptp(rgb[:, : 4 * s], axis=2) > 45
+    # A health bar has a long dark border and a coloured strip at its left edge.
+    seen = -100
+    for top in np.flatnonzero(black.sum(axis=1) > 7 * s):
+        if top - seen < s:
+            continue
+        starts = np.flatnonzero(
+            black[top, : 4 * s]
+            & (mask[top + 1 : top + 1 + s // 2, : 4 * s].sum(axis=0) >= 2)
+        )
+        for ix in starts:
+            if (
+                black[top, ix : ix + 7 * s].sum() < 7 * s - 2
+                or black[top, max(0, ix - s // 2) : ix].sum() > s // 3
+            ):
+                continue
+            seen = top
+            yield (int(ix + x0), int(top + y0))
+            break
+
+
+def read_labels(im, title, loc):
+    """Read isolated names as one OCR batch, leaving out the monster icons."""
+    import numpy as np
+    from PIL import Image
+
     from steer_windows import recognize
 
-    w, h = image.size
-    start = round(w * 0.75)
-    crop = image.crop((start, 0, w, round(h * 0.72)))
-    words = asyncio.run(recognize(crop, (start, 0)))
-    return battle_rows(image, words, name)
+    s = title[2]
+    if not loc:
+        return []
+    stride = round(2.5 * s)
+    out = Image.new("L", (15 * s, stride * len(loc)), 255)
+    for idx, (x, y) in enumerate(loc):
+        a = np.asarray(
+            im.crop((x - s // 2, y - round(s * 1.60), x + 12 * s, y - 1)).convert("RGB")
+        )
+        tile = Image.fromarray(np.where(a.max(axis=2) > 100, 0, 255).astype("uint8"))
+        out.paste(tile, (s, idx * stride + s // 2))
+    ws = asyncio.run(recognize(out.resize((out.width * 2, out.height * 2))))
+    lines = [[] for _ in loc]
+    for w in ws:
+        idx = w["rect"][1] // (stride * 2)
+        if 0 <= idx < len(lines):
+            lines[idx].append(w["label"])
+    return [" ".join(line) for line in lines]
+
+
+def aligned_rows(image, title, rows):
+    """Use the pixel positions of health bars instead of noisy OCR box centres."""
+    import numpy as np
+
+    scale = title[2]
+    bars = list(health_bars(image, title))
+    labels = None
+    result = []
+    for i, (x, top) in enumerate(bars):
+        y = top - round(0.85 * scale)
+        row = next((r for r in rows if abs(y - r.y) <= scale * 0.50), None)
+        if row is None or any(len(part) == 1 for part in row.name.split()):
+            if labels is None:
+                labels = read_labels(image, title, bars)
+            name = labels[i].strip().casefold()
+        else:
+            name = row.name
+        # Anchor the click inside the start of the label. The full red label
+        # remains visible even if OCR splits a selected name into fragments.
+        patch = np.asarray(
+            image.crop((x, y - scale // 2, x + 3 * scale, y + scale // 2)).convert(
+                "RGB"
+            ),
+            dtype=int,
+        )
+        red = (
+            (patch[:, :, 0] > 155)
+            & (patch[:, :, 0] > patch[:, :, 1] + 40)
+            & (patch[:, :, 0] > patch[:, :, 2] + 40)
+        )
+        selected = bool(red.mean() > 0.065 or (row and row.selected))
+        if name or selected:
+            result.append(Row(x + scale, y, selected, name))
+    return result
+
+
+class BattleReader:
+    """Cache only the panel bounds. Re-read the heading and names on every frame."""
+
+    def __init__(self):
+        self.region = None
+
+    def __call__(self, image, name):
+        from steer_windows import recognize
+
+        w, h = image.size
+        wide = (round(w * 0.75), 0, w, round(h * 0.72))
+        region = self.region
+        if not region or region[2] > w or region[3] > h:
+            region = (w - round(w / 6), 0, w, min(h, round(w / 4)))
+        self.region = None
+        for box in (region, wide):
+            words = asyncio.run(recognize(image.crop(box), box[:2]))
+            title = battle_title(words)
+            if not title:
+                continue
+            x, y, scale = title
+            # Leave enough neighbouring context for Windows OCR, especially
+            # for the low-contrast grey labels below the first row.
+            width = min(w, max(round(w / 6), 24 * scale))
+            height = min(h, max(round(w / 4), 48 * scale))
+            left = max(0, min(w - width, x - 5 * scale))
+            top = max(0, min(h - height, y - 5 * scale))
+            self.region = (left, top, left + width, top + height)
+            rows = aligned_rows(image, title, battle_rows(image, words, None))
+            if name is None:
+                return rows
+            wanted = " ".join(name.casefold().split())
+            if not wanted or len(wanted) > 50:
+                raise ValueError("Specify the visible monster name.")
+            return [r for r in rows if r.name == wanted]
+        return []
+
+
+def read_battle(image, name):
+    return BattleReader()(image, name)
 
 
 def pick(rows, which):
@@ -381,11 +541,16 @@ def loot_message(image, name):
     )
 
 
-def target_row(name, which, grab, guard, click):
+def target_row(name, which, grab, guard, click, *, reader=None, initial=None):
     result = {"clicked": False, "target_confirmed": False}
     guard()
-    first = grab()
-    rows = read_battle(first, name)
+    read = reader or read_battle
+    if initial is None:
+        first = grab()
+        rows = read(first, name)
+    else:
+        first, visible = initial
+        rows = [r for r in visible if r.name == name]
     wanted = pick(rows, which)
     if not wanted:
         return result | {"reason": "no_matching_row"}
@@ -394,7 +559,16 @@ def target_row(name, which, grab, guard, click):
     second = fresh(grab, first, guard, 0.45)
     if second is None:
         return result | {"reason": "no_fresh_frame"}
-    now = read_battle(second, name)
+    if initial is None:
+        now = read(second, name)
+    else:
+        # A different monster may have been selected between monitor ticks.
+        current = read(second, None)
+        if any(r.selected for r in current):
+            return result | {"reason": "selection_changed"}
+        if [r.name for r in current] != [r.name for r in visible]:
+            return result | {"reason": "list_changed"}
+        now = [r for r in current if r.name == name]
     row = pick(now, which)
     if (
         not row
@@ -412,11 +586,11 @@ def target_row(name, which, grab, guard, click):
     last = second
     try:
         for _ in range(5):
-            time.sleep(0.075)
+            time.sleep(0.035)
             last = fresh(grab, last, guard, 0.32)
             if last is None:
                 break
-            remaining = read_battle(last, name)
+            remaining = read(last, name)
             if any(r.near(row) and r.selected for r in remaining):
                 guard()
                 return result | {"target_confirmed": True}
@@ -434,17 +608,17 @@ def target_row(name, which, grab, guard, click):
     return result | {"reason": "selection_unconfirmed"}
 
 
-def attack(name, which, hwnd=None, stop=None, *, expected_row=None):
+def attack(
+    name, which, hwnd=None, stop=None, *, stream=None, reader=None, initial=None
+):
     import win32api
     import win32con
 
     from steer_windows import point
 
-    with game(hwnd, stop) as (meta, grab, guard):
+    with game(hwnd, stop, stream=stream) as (meta, grab, guard):
 
         def click(row, image):
-            if expected_row is not None and not expected_row.near(row):
-                raise RuntimeError("Battle List moved. No click sent.")
             data = {**meta, "width": image.width, "height": image.height}
             pos = point(data, row.x, row.y)
             win32api.SetCursorPos(pos)
@@ -457,4 +631,12 @@ def attack(name, which, hwnd=None, stop=None, *, expected_row=None):
             finally:
                 win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
-        return target_row(name, which, grab, guard, click)
+        return target_row(
+            name,
+            which,
+            grab,
+            guard,
+            click,
+            reader=reader or BattleReader(),
+            initial=initial,
+        )

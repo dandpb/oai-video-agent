@@ -88,7 +88,7 @@ def bounds(hwnd):
 
 
 @contextmanager
-def frames(window=None, identity=None):
+def frames(window=None, identity=None, *, interval_ms=100):
     unlocked()
     if window is None:
 
@@ -106,7 +106,7 @@ def frames(window=None, identity=None):
     if target(hwnd) != expected:
         raise RuntimeError("Window owner changed.")
     capture = WindowsCapture(
-        cursor_capture=False, window_hwnd=hwnd, minimum_update_interval=100
+        cursor_capture=False, window_hwnd=hwnd, minimum_update_interval=interval_ms
     )
     ready, closed = threading.Event(), threading.Event()
     latest = None

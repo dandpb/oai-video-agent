@@ -55,6 +55,8 @@ Start `just agent live display 5 pi` and speak in Portuguese or English. On spea
 
 ## OTClient controls
 
+The optional Battle List monitor requests an active display during foreground capture. It releases the request on pause or exit. Its JSON log includes capture health, recovery attempts, selection evidence and the worker exit code. See [monitor diagnostics](apps/screen-agent/TIBIA-INTERACTION.md#diagnosing-a-quiet-monitor).
+
 See [OTClient interaction and verification](apps/screen-agent/TIBIA-INTERACTION.md) for counted walks, voice cancellation, direct Battle List targeting and the optional local monitor. Keep OTClient focused. For a counted walk, compare the number of confirmed steps with the requested count. Do not assume that sending an arrow caused movement.
 
 ## Open a Chrome address by voice
